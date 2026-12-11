@@ -44,7 +44,7 @@ SESSION_FILES = (
     "permissions.sqlite",
 )
 
-DEFAULT_MODEL = "google/gemini-4-neon"
+DEFAULT_MODEL = "google/gemini-3.8-flash"
 DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 KEY_CODES = {
@@ -53,9 +53,27 @@ KEY_CODES = {
     "escape": "\ue00c",
     "esc": "\ue00c",
     "backspace": "\ue003",
+    "delete": "\ue017",
+    "space": " ",
+    "home": "\ue011",
+    "end": "\ue010",
+    "pageup": "\ue00e",
+    "pagedown": "\ue00f",
     "arrowdown": "\ue015",
     "arrowup": "\ue013",
+    "arrowleft": "\ue012",
+    "arrowright": "\ue014",
 }
+
+
+def key_value(key: str) -> str:
+    """Map a key name to the WebDriver value, rejecting unknown names."""
+    named = KEY_CODES.get(key.lower())
+    if named is not None:
+        return named
+    if len(key) == 1:
+        return key
+    raise ValueError(f"unsupported key: {key}")
 
 SYSTEM_PROMPT = """You operate a web browser for a user. You see a screenshot
 and the visible text of the current page. Reply with exactly one JSON object,
@@ -360,7 +378,7 @@ class FirefoxBiDi:
         )
 
     async def press(self, key: str) -> None:
-        value = KEY_CODES.get(key.lower(), key)
+        value = key_value(key)
         await self.call(
             "input.performActions",
             {
@@ -389,7 +407,10 @@ class FirefoxBiDi:
             await self.session.close()
             self.session = None
         if self.proc is not None:
-            self.proc.terminate()
+            try:
+                self.proc.terminate()
+            except ProcessLookupError:
+                pass
             try:
                 await asyncio.to_thread(self.proc.wait, 10)
             except subprocess.TimeoutExpired:
@@ -415,17 +436,42 @@ async def openrouter_complete(
         "temperature": 0,
     }
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    retryable = {429, 500, 502, 503, 504}
+    last_error = "unknown error"
     async with aiohttp.ClientSession() as session:
-        async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=90)) as resp:
-            body = await resp.json()
-            if resp.status != 200:
-                raise BiDiError(f"model call failed ({resp.status}): {body}")
-    return body["choices"][0]["message"]["content"]
+        for attempt in range(3):
+            try:
+                async with session.post(
+                    url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=90)
+                ) as resp:
+                    body = await resp.json()
+                    if resp.status == 200:
+                        return body["choices"][0]["message"]["content"]
+                    last_error = f"model call failed ({resp.status}): {body}"
+                    if resp.status not in retryable:
+                        break
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                last_error = f"model call failed: {exc}"
+            if attempt < 2:
+                await asyncio.sleep(1 + attempt)
+    raise BiDiError(last_error)
 
 
 def build_messages(
-    task: str, url: str, step: int, text: str, screenshot_b64: str
+    task: str,
+    url: str,
+    step: int,
+    text: str,
+    screenshot_b64: str,
+    history: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+    recent = ""
+    if history:
+        lines = []
+        for item in history[-5:]:
+            detail = item.get("text") or item.get("key") or item.get("url") or ""
+            lines.append(f"- {item.get('action')} {detail}: {item.get('outcome')}")
+        recent = "Recent actions:\n" + "\n".join(lines) + "\n"
     user_content: list[dict[str, Any]] = [
         {
             "type": "text",
@@ -433,6 +479,7 @@ def build_messages(
                 f"Task: {task}\n"
                 f"Current URL: {url}\n"
                 f"Step: {step}\n"
+                f"{recent}"
                 f"Visible text: {text[:3000]}"
             ),
         },
@@ -494,6 +541,7 @@ async def run_task(
 
     browser = FirefoxBiDi()
     history: list[dict[str, Any]] = []
+    last_action: str | None = None
     try:
         await browser.start(session_dir, headless=headless)
         await browser.navigate(url)
@@ -502,7 +550,11 @@ async def run_task(
             if record:
                 save_frame(shot)
             text = await browser.page_text()
-            action = parse_action(await complete(build_messages(task, await browser.current_url(), step, text, shot)))
+            action = parse_action(
+                await complete(
+                    build_messages(task, await browser.current_url(), step, text, shot, history)
+                )
+            )
 
             outcome = "ok"
             if action["action"] == "click_text":
@@ -512,10 +564,17 @@ async def run_task(
             elif action["action"] == "type":
                 await browser.type_text(action["text"])
             elif action["action"] == "key":
-                await browser.press(action["key"])
+                try:
+                    await browser.press(action["key"])
+                except ValueError:
+                    outcome = f"unsupported-key: {action['key']}"
             elif action["action"] == "navigate":
                 await browser.navigate(action["url"])
             elif action["action"] == "cvv":
+                if last_action not in ("click_text", "click_at", "key", "type"):
+                    return finish(
+                        "stopped", "CVV requested before any field was focused"
+                    )
                 if cvv_prompt is None:
                     return finish("stopped", "CVV required but no prompt is configured")
                 try:
@@ -532,6 +591,7 @@ async def run_task(
                 return finish("stopped", action.get("reason", ""))
 
             history.append({**action, "outcome": outcome})
+            last_action = action["action"]
             if status_hook:
                 status_hook({"step": step, "action": action, "outcome": outcome})
             await asyncio.sleep(1)

@@ -279,7 +279,13 @@ class CvvTest(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_cvv_is_typed_but_not_recorded(self):
-        replies = iter(['{"action": "cvv"}', '{"action": "done", "summary": "paid"}'])
+        replies = iter(
+            [
+                '{"action": "click_text", "text": "Cartão"}',
+                '{"action": "cvv"}',
+                '{"action": "done", "summary": "paid"}',
+            ]
+        )
         fake = FakeBrowser()
 
         async def complete(messages):
@@ -303,8 +309,10 @@ class CvvTest(unittest.IsolatedAsyncioTestCase):
     async def test_cvv_without_prompt_stops(self):
         fake = FakeBrowser()
 
+        replies = iter(['{"action": "click_text", "text": "Cartão"}', '{"action": "cvv"}'])
+
         async def complete(messages):
-            return '{"action": "cvv"}'
+            return next(replies)
 
         with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(
             fa.asyncio, "sleep", new=mock.AsyncMock()
@@ -316,3 +324,96 @@ class CvvTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "stopped")
         self.assertIn("no prompt", result["message"])
         self.assertEqual(fake.typed, [])
+
+    async def test_cvv_without_focus_stops(self):
+        fake = FakeBrowser()
+
+        async def complete(messages):
+            return '{"action": "cvv"}'
+
+        with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(
+            fa.asyncio, "sleep", new=mock.AsyncMock()
+        ):
+            result = await fa.run_task(
+                "https://example.com",
+                "buy",
+                profile=self.profile,
+                complete=complete,
+                cvv_prompt=lambda: "123",
+            )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertIn("before any field was focused", result["message"])
+        self.assertEqual(fake.typed, [])
+
+
+class KeyValueTest(unittest.TestCase):
+    def test_known_names(self):
+        self.assertEqual(fa.key_value("Enter"), "\ue007")
+        self.assertEqual(fa.key_value("pagedown"), "\ue00f")
+
+    def test_single_character(self):
+        self.assertEqual(fa.key_value("a"), "a")
+
+    def test_unknown_name_is_rejected(self):
+        with self.assertRaises(ValueError):
+            fa.key_value("F5")
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status = status
+        self.body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def json(self):
+        return self.body
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.posts = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def post(self, *args, **kwargs):
+        self.posts += 1
+        return self.responses.pop(0)
+
+
+class ModelRetryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_retries_on_rate_limit(self):
+        ok = {"choices": [{"message": {"content": '{"action": "done"}'}}]}
+        session = FakeSession([FakeResponse(429, {}), FakeResponse(200, ok)])
+        with mock.patch.object(fa.aiohttp, "ClientSession", return_value=session), mock.patch.object(
+            fa.asyncio, "sleep", new=mock.AsyncMock()
+        ):
+            raw = await fa.openrouter_complete([], api_key="test")
+        self.assertEqual(raw, '{"action": "done"}')
+        self.assertEqual(session.posts, 2)
+
+    async def test_does_not_retry_on_bad_request(self):
+        session = FakeSession([FakeResponse(400, {"error": "bad model"})])
+        with mock.patch.object(fa.aiohttp, "ClientSession", return_value=session), mock.patch.object(
+            fa.asyncio, "sleep", new=mock.AsyncMock()
+        ):
+            with self.assertRaises(fa.BiDiError):
+                await fa.openrouter_complete([], api_key="test")
+        self.assertEqual(session.posts, 1)
+
+
+class HistoryMessageTest(unittest.TestCase):
+    def test_recent_actions_are_included(self):
+        history = [{"action": "click_text", "text": "Comprar", "outcome": "not-found"}]
+        messages = fa.build_messages("task", "https://x", 2, "text", "QUJD", history)
+        self.assertIn("click_text Comprar: not-found", messages[-1]["content"][0]["text"])
