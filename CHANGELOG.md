@@ -7,4 +7,6 @@
   and no site specific selectors.
 - Add tests for action parsing, profile discovery, profile copying and the agent
   loop.
-- Document the Firefox runner in the README.
+- Wire the Firefox runner into `/order`: `"browser": "firefox"` is now the default,
+  Chrome stays available with `"browser": "chrome"`.
+- Document the Firefox runner and the new order field in the README.

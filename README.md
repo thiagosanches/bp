@@ -85,8 +85,8 @@ curl -X POST http://localhost:8000/order \
   -d '{
     "url": "https://example.com/product",
     "task": "Add to cart and complete purchase",
-    "model": "google/gemini-2.5-flash-lite",
-    "browser_address": "http://127.0.0.1:9222"
+    "model": "google/gemini-3.8-flash",
+    "browser": "firefox"
   }'
 
 # Check task status
@@ -163,9 +163,10 @@ When a site changes its layout, update the prompt text if needed and nothing els
 A price limit or a payment step that asks for a card stays in the prompt and makes
 the agent stop instead of guessing.
 
-The module is standalone for now. Wire it into the queue by calling
-`firefox_agent.run_task(url, task)` from `perform_order` when you want Firefox tasks,
-and keep `browser-use` for Chrome tasks.
+`POST /order` sends tasks to Firefox by default (`"browser": "firefox"`). Set
+`"browser": "chrome"` to keep the old `browser-use` path with `browser_address`.
+Firefox runs headless unless `FIREFOX_HEADLESS=0` is set. A `stopped` result, such
+as a CVV request, is reported as a failed task with the reason in `error`.
 
 ## How It Works
 
