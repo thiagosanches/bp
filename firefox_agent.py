@@ -42,7 +42,7 @@ SESSION_FILES = (
     "permissions.sqlite",
 )
 
-DEFAULT_MODEL = "google/gemini-2.5-flash"
+DEFAULT_MODEL = "google/gemini-4-neon"
 DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 KEY_CODES = {
@@ -401,11 +401,12 @@ async def openrouter_complete(
     if not key:
         raise BiDiError("OPENROUTER_API_KEY is not set")
     url = os.environ.get("LLM_URL", DEFAULT_OPENROUTER_URL)
+    # No response_format: several vision models reject it, and parse_action
+    # already pulls JSON out of fenced or chatty replies.
     payload = {
         "model": model,
         "messages": messages,
         "temperature": 0,
-        "response_format": {"type": "json_object"},
     }
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     async with aiohttp.ClientSession() as session:
