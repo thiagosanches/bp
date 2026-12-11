@@ -149,11 +149,12 @@ Any model available through OpenRouter, including:
 Firefox rather than Chrome. It launches a real Firefox with a copy of an existing
 profile, so the site sees the logged account, and drives it through WebDriver BiDi
 (the protocol behind `--remote-debugging-port`). No Playwright and no site selectors:
-the prompt is the only site specific artifact.
+the prompt is the only site specific artifact. Quote the task with single quotes,
+otherwise the shell expands `R$32` as `$3` plus `2`.
 
 ```bash
 # Uses the profile Firefox last opened, found in ~/.mozilla/firefox/profiles.ini
-python firefox_agent.py https://example.com/item "Buy one, total under R$32" --headful
+python firefox_agent.py https://example.com/item 'Buy one, total under R$32' --headful
 ```
 
 Each step sends a screenshot and visible text to the model, which replies with one
