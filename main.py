@@ -1,7 +1,9 @@
 import os
 import asyncio
+import getpass
 import logging
 import uuid
+from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional
 from enum import Enum
@@ -12,6 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from browser_use import Agent, BrowserSession, BrowserProfile, ChatOpenAI, Browser
+
+import firefox_agent
 
 # Logging
 logging.basicConfig(
@@ -39,8 +43,9 @@ class TaskStatus(str, Enum):
 class OrderRequest(BaseModel):
     url: str
     task: str
-    model: str = "google/gemini-2.5-flash-lite"
+    model: str = firefox_agent.DEFAULT_MODEL
     browser_address: str = "http://127.0.0.1:9222"
+    browser: str = "firefox"
 
 
 class URLItem(BaseModel):
@@ -117,6 +122,10 @@ async def perform_order(task_id: str, payload: OrderRequest):
     logger.info(
         f"[{task_id}] Starting order: {payload}")
 
+    if payload.browser == "firefox":
+        await perform_firefox_order(task_id, payload)
+        return
+
     task_prompt = f"{payload.task}. Link: {payload.url}"
     max_retries = 2
     retry_count = 0
@@ -166,6 +175,48 @@ async def perform_order(task_id: str, payload: OrderRequest):
             tasks_status[task_id]["retry_count"] = retry_count
             tasks_status[task_id]["completed_at"] = datetime.utcnow().isoformat()
             raise
+
+
+async def perform_firefox_order(task_id: str, payload: OrderRequest):
+    """Run a task in Firefox through firefox_agent and record the outcome."""
+    tasks_status[task_id]["status"] = TaskStatus.RUNNING
+    tasks_status[task_id]["started_at"] = datetime.utcnow().isoformat()
+    logger.info(f"[{task_id}] Starting Firefox order: {payload.url}")
+
+    ask_cvv = os.environ.get("FIREFOX_ASK_CVV") == "1"
+    record_dir = os.environ.get("FIREFOX_RECORD_DIR")
+    record = Path(record_dir) / f"{task_id}.mp4" if record_dir else None
+
+    def on_step(event: dict):
+        logger.info(
+            f"[{task_id}] step {event.get('step')}: "
+            f"{event.get('action')} -> {event.get('outcome')}")
+
+    try:
+        result = await firefox_agent.run_task(
+            payload.url,
+            payload.task,
+            model=payload.model,
+            headless=os.environ.get("FIREFOX_HEADLESS", "1") != "0",
+            record=record,
+            cvv_prompt=(lambda: getpass.getpass("CVV: ")) if ask_cvv else None,
+            status_hook=on_step,
+        )
+    except Exception as exc:
+        logger.error(f"[{task_id}] Firefox order failed: {exc}", exc_info=True)
+        tasks_status[task_id]["status"] = TaskStatus.FAILED
+        tasks_status[task_id]["error"] = str(exc)
+        tasks_status[task_id]["completed_at"] = datetime.utcnow().isoformat()
+        return
+
+    tasks_status[task_id]["result"] = result
+    tasks_status[task_id]["completed_at"] = datetime.utcnow().isoformat()
+    if result.get("status") == "done":
+        tasks_status[task_id]["status"] = TaskStatus.COMPLETED
+    else:
+        tasks_status[task_id]["status"] = TaskStatus.FAILED
+        tasks_status[task_id]["error"] = result.get("message") or result.get("status")
+    logger.info(f"[{task_id}] Firefox order {result.get('status')}")
 
 
 @app.on_event("startup")

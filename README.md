@@ -85,8 +85,8 @@ curl -X POST http://localhost:8000/order \
   -d '{
     "url": "https://example.com/product",
     "task": "Add to cart and complete purchase",
-    "model": "google/gemini-2.5-flash-lite",
-    "browser_address": "http://127.0.0.1:9222"
+    "model": "google/gemini-3.8-flash",
+    "browser": "firefox"
   }'
 
 # Check task status
@@ -127,6 +127,9 @@ docker run -d \
 - `CDP_URL` (optional): Browser CDP endpoint (default: `http://127.0.0.1:9222`)
 - `LLM_MODEL` (optional): Default LLM model (default: `google/gemini-2.5-flash-lite`)
 - `LLM_BASE_URL` (optional): LLM API base URL (default: `https://openrouter.ai/api/v1`)
+- `FIREFOX_HEADLESS` (optional): set to `0` to watch Firefox orders in a window
+- `FIREFOX_RECORD_DIR` (optional): directory where each Firefox order saves a `<task_id>.mp4`
+- `FIREFOX_ASK_CVV` (optional): set to `1` to ask for the CVV in the terminal at checkout
 
 ### Supported LLM Models
 
@@ -143,7 +146,41 @@ Any model available through OpenRouter, including:
 - Started with remote debugging enabled on port 9222
 - User must be logged into e-commerce sites where purchases will be made
 
+## Firefox Without CDP
+
+`firefox_agent.py` is an alternative runner for people who keep their session in
+Firefox rather than Chrome. It launches a real Firefox with a copy of an existing
+profile, so the site sees the logged account, and drives it through WebDriver BiDi
+(the protocol behind `--remote-debugging-port`). No Playwright and no site selectors:
+the prompt is the only site specific artifact. Quote the task with single quotes,
+otherwise the shell expands `R$32` as `$3` plus `2`.
+
+```bash
+# Uses the profile Firefox last opened, found in ~/.mozilla/firefox/profiles.ini
+python firefox_agent.py https://example.com/item 'Buy one, total under R$32' --headful
+```
+
+Add `--record run.mp4` to keep a video of the run. One frame is captured before
+and after each action and ffmpeg joins them into an mp4.
+
+Card payments: `--ask-cvv` (or `FIREFOX_ASK_CVV=1` for `/order`) makes the agent
+pause at the security code field and read the value from the terminal with hidden
+input. The value is typed once, never stored, logged or sent to the model. There is
+deliberately no flag or env var that carries the CVV itself.
+
+Each step sends a screenshot and visible text to the model, which replies with one
+JSON action (`click_text`, `click_at`, `type`, `key`, `navigate`, `done`, `stop`).
+When a site changes its layout, update the prompt text if needed and nothing else.
+A price limit or a payment step that asks for a card stays in the prompt and makes
+the agent stop instead of guessing.
+
+`POST /order` sends tasks to Firefox by default (`"browser": "firefox"`). Set
+`"browser": "chrome"` to keep the old `browser-use` path with `browser_address`.
+Firefox runs headless unless `FIREFOX_HEADLESS=0` is set. A `stopped` result, such
+as a CVV request, is reported as a failed task with the reason in `error`.
+
 ## How It Works
+
 
 1. **Task Queue**: Purchase requests are queued and processed sequentially
 2. **Browser Connection**: Fresh browser connection created for each task via CDP
