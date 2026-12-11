@@ -99,7 +99,7 @@ class FakeBrowser:
         return self.navigated[-1]
 
     async def screenshot(self):
-        return "QUJD"
+        return base64.b64encode(bytes.fromhex(PNG_HEX)).decode()
 
     async def page_text(self):
         return "fake page"
@@ -236,3 +236,29 @@ class RecordingTest(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(result["video"], str(out))
             self.assertEqual(len(frames_seen), 1)
+
+
+class RenderVideoTest(unittest.TestCase):
+    def test_write_frame_rejects_non_png(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                fa.write_frame(Path(tmp), 1, "bm90IGEgcG5n")
+
+    def test_render_video_needs_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                fa.render_video(Path(tmp), Path(tmp) / "out.mp4")
+
+    def test_render_video_failure_leaves_no_partial_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = Path(tmp) / "frames"
+            frames.mkdir()
+            (frames / "frame-00001.png").write_bytes(b"\x89PNG")
+            out = Path(tmp) / "out.mp4"
+            error = __import__("subprocess").CalledProcessError(1, "ffmpeg", stderr=b"boom")
+            with mock.patch.object(fa.subprocess, "run", side_effect=error):
+                with self.assertRaises(RuntimeError) as ctx:
+                    fa.render_video(frames, out)
+            self.assertIn("boom", str(ctx.exception))
+            self.assertFalse(out.exists())
+            self.assertFalse((Path(tmp) / "out.part.mp4").exists())

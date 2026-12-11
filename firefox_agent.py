@@ -470,15 +470,19 @@ async def run_task(
 
     def save_frame(shot_b64: str) -> None:
         nonlocal frame_count
+        try:
+            write_frame(frames_dir, frame_count + 1, shot_b64)
+        except ValueError as exc:
+            logger.warning("skipping frame: %s", exc)
+            return
         frame_count += 1
-        write_frame(frames_dir, frame_count, shot_b64)
 
     def finish(status: str, message: str) -> dict[str, Any]:
         result = _finish(status, message, history)
         if record and frame_count:
             try:
                 result["video"] = str(render_video(frames_dir, Path(record)))
-            except (OSError, subprocess.CalledProcessError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 logger.warning("could not render video: %s", exc)
         return result
 
@@ -525,27 +529,42 @@ async def run_task(
 
 def write_frame(directory: Path, index: int, shot_b64: str) -> Path:
     """Decode one screenshot into a numbered PNG frame."""
+    try:
+        data = base64.b64decode(shot_b64 or "")
+    except ValueError as exc:
+        raise ValueError("screenshot is not valid base64") from exc
+    if not data.startswith(b"\x89PNG"):
+        raise ValueError("screenshot is not a PNG")
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"frame-{index:05d}.png"
-    path.write_bytes(base64.b64decode(shot_b64))
+    path.write_bytes(data)
     return path
 
 
 def render_video(frames_dir: Path, out_path: Path, fps: int = 1) -> Path:
-    """Join numbered frames into an mp4 with ffmpeg."""
+    """Join numbered frames into an mp4 with ffmpeg, atomically."""
+    if not any(frames_dir.glob("frame-*.png")):
+        raise ValueError(f"no frames in {frames_dir}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-framerate", str(fps),
-            "-i", str(frames_dir / "frame-%05d.png"),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            str(out_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    partial = out_path.with_name(f"{out_path.stem}.part{out_path.suffix}")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-framerate", str(fps),
+                "-i", str(frames_dir / "frame-%05d.png"),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(partial),
+            ],
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or b"").decode(errors="replace")[-400:]
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg failed: {stderr}") from exc
+    partial.replace(out_path)
     return out_path
 
 
