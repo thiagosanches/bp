@@ -81,6 +81,24 @@ class FirefoxOrderTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(seen["headless"])
 
+    async def test_record_dir_is_forwarded(self):
+        task_id = "t-record"
+        main.tasks_status[task_id] = {"id": task_id, "status": main.TaskStatus.QUEUED}
+        seen = {}
+
+        async def fake_run(url, task, **kwargs):
+            seen.update(kwargs)
+            return {"status": "done", "message": "ok", "steps": []}
+
+        with mock.patch.object(main.firefox_agent, "run_task", fake_run), mock.patch.dict(
+            "os.environ", {"FIREFOX_RECORD_DIR": "/tmp/bp-videos"}
+        ):
+            await main.perform_firefox_order(
+                task_id, main.OrderRequest(url="https://example.com/item", task="buy it")
+            )
+
+        self.assertEqual(str(seen["record"]), "/tmp/bp-videos/t-record.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()

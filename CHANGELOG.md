@@ -9,4 +9,5 @@
   loop.
 - Wire the Firefox runner into `/order`: `"browser": "firefox"` is now the default,
   Chrome stays available with `"browser": "chrome"`.
+- Add `--record` and `FIREFOX_RECORD_DIR` to save an mp4 of a Firefox run.
 - Document the Firefox runner and the new order field in the README.

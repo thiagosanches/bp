@@ -2,6 +2,7 @@ import os
 import asyncio
 import logging
 import uuid
+from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional
 from enum import Enum
@@ -181,6 +182,9 @@ async def perform_firefox_order(task_id: str, payload: OrderRequest):
     tasks_status[task_id]["started_at"] = datetime.utcnow().isoformat()
     logger.info(f"[{task_id}] Starting Firefox order: {payload.url}")
 
+    record_dir = os.environ.get("FIREFOX_RECORD_DIR")
+    record = Path(record_dir) / f"{task_id}.mp4" if record_dir else None
+
     def on_step(event: dict):
         logger.info(
             f"[{task_id}] step {event.get('step')}: "
@@ -192,6 +196,7 @@ async def perform_firefox_order(task_id: str, payload: OrderRequest):
             payload.task,
             model=payload.model,
             headless=os.environ.get("FIREFOX_HEADLESS", "1") != "0",
+            record=record,
             status_hook=on_step,
         )
     except Exception as exc:

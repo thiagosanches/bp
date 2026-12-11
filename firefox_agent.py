@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import aiohttp
 import asyncio
+import base64
 import configparser
 import json
 import logging
@@ -452,13 +453,34 @@ async def run_task(
     max_steps: int = 40,
     complete: CompleteFn | None = None,
     keep_profile: bool = False,
+    record: Path | None = None,
     status_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Run a text task in Firefox and return a small result dict."""
+    """Run a text task in Firefox and return a small result dict.
+
+    When record is set, one frame is saved before and after each action and the
+    frames are rendered into that mp4 file with ffmpeg.
+    """
     source = Path(profile) if profile else find_default_profile()
     workdir = Path(tempfile.mkdtemp(prefix="bp-firefox-"))
     session_dir = prepare_profile(source, workdir)
     complete = complete or (lambda messages: openrouter_complete(messages, model, api_key))
+    frames_dir = workdir / "frames"
+    frame_count = 0
+
+    def save_frame(shot_b64: str) -> None:
+        nonlocal frame_count
+        frame_count += 1
+        write_frame(frames_dir, frame_count, shot_b64)
+
+    def finish(status: str, message: str) -> dict[str, Any]:
+        result = _finish(status, message, history)
+        if record and frame_count:
+            try:
+                result["video"] = str(render_video(frames_dir, Path(record)))
+            except (OSError, subprocess.CalledProcessError) as exc:
+                logger.warning("could not render video: %s", exc)
+        return result
 
     browser = FirefoxBiDi()
     history: list[dict[str, Any]] = []
@@ -467,6 +489,8 @@ async def run_task(
         await browser.navigate(url)
         for step in range(1, max_steps + 1):
             shot = await browser.screenshot()
+            if record:
+                save_frame(shot)
             text = await browser.page_text()
             action = parse_action(await complete(build_messages(task, await browser.current_url(), step, text, shot)))
 
@@ -482,19 +506,48 @@ async def run_task(
             elif action["action"] == "navigate":
                 await browser.navigate(action["url"])
             elif action["action"] == "done":
-                return _finish("done", action.get("summary", ""), history)
+                return finish("done", action.get("summary", ""))
             elif action["action"] == "stop":
-                return _finish("stopped", action.get("reason", ""), history)
+                return finish("stopped", action.get("reason", ""))
 
             history.append({**action, "outcome": outcome})
             if status_hook:
                 status_hook({"step": step, "action": action, "outcome": outcome})
             await asyncio.sleep(1)
-        return _finish("max_steps", f"gave up after {max_steps} steps", history)
+            if record:
+                save_frame(await browser.screenshot())
+        return finish("max_steps", f"gave up after {max_steps} steps")
     finally:
         await browser.close()
         if not keep_profile:
             shutil.rmtree(workdir, ignore_errors=True)
+
+
+def write_frame(directory: Path, index: int, shot_b64: str) -> Path:
+    """Decode one screenshot into a numbered PNG frame."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"frame-{index:05d}.png"
+    path.write_bytes(base64.b64decode(shot_b64))
+    return path
+
+
+def render_video(frames_dir: Path, out_path: Path, fps: int = 1) -> Path:
+    """Join numbered frames into an mp4 with ffmpeg."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-framerate", str(fps),
+            "-i", str(frames_dir / "frame-%05d.png"),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            str(out_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return out_path
+
 
 
 def _finish(status: str, message: str, history: list[dict[str, Any]]) -> dict[str, Any]:
@@ -509,6 +562,7 @@ def main() -> None:
     parser.add_argument("--model", default=os.environ.get("LLM_MODEL", DEFAULT_MODEL))
     parser.add_argument("--max-steps", type=int, default=40)
     parser.add_argument("--headful", action="store_true", help="show the browser window")
+    parser.add_argument("--record", type=Path, help="write an mp4 of the run")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -520,6 +574,7 @@ def main() -> None:
             model=args.model,
             headless=not args.headful,
             max_steps=args.max_steps,
+            record=args.record,
             status_hook=lambda event: print(json.dumps(event, ensure_ascii=False)),
         )
     )

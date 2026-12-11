@@ -127,6 +127,8 @@ docker run -d \
 - `CDP_URL` (optional): Browser CDP endpoint (default: `http://127.0.0.1:9222`)
 - `LLM_MODEL` (optional): Default LLM model (default: `google/gemini-2.5-flash-lite`)
 - `LLM_BASE_URL` (optional): LLM API base URL (default: `https://openrouter.ai/api/v1`)
+- `FIREFOX_HEADLESS` (optional): set to `0` to watch Firefox orders in a window
+- `FIREFOX_RECORD_DIR` (optional): directory where each Firefox order saves a `<task_id>.mp4`
 
 ### Supported LLM Models
 
@@ -156,6 +158,9 @@ otherwise the shell expands `R$32` as `$3` plus `2`.
 # Uses the profile Firefox last opened, found in ~/.mozilla/firefox/profiles.ini
 python firefox_agent.py https://example.com/item 'Buy one, total under R$32' --headful
 ```
+
+Add `--record run.mp4` to keep a video of the run. One frame is captured before
+and after each action and ffmpeg joins them into an mp4.
 
 Each step sends a screenshot and visible text to the model, which replies with one
 JSON action (`click_text`, `click_at`, `type`, `key`, `navigate`, `done`, `stop`).

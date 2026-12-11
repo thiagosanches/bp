@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import unittest
@@ -194,3 +195,44 @@ class RunTaskTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PNG_HEX = (
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d4944415478da63f8cfc0f01f0005000501a5f645400000000049454e44ae426082"
+)
+
+
+class RecordingTest(unittest.IsolatedAsyncioTestCase):
+    def test_write_frame_decodes_png(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fa.write_frame(Path(tmp), 3, base64.b64encode(bytes.fromhex(PNG_HEX)).decode())
+            self.assertEqual(path.name, "frame-00003.png")
+            self.assertEqual(path.read_bytes()[:4], b"\x89PNG")
+
+    async def test_run_task_renders_video_when_recording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "profile"
+            profile.mkdir()
+            (profile / "cookies.sqlite").write_bytes(b"db")
+            out = root / "run.mp4"
+            frames_seen = []
+
+            def fake_render(frames_dir, out_path, fps=1):
+                frames_seen.extend(sorted(frames_dir.glob("*.png")))
+                out_path.write_bytes(b"mp4")
+                return out_path
+
+            async def complete(messages):
+                return '{"action": "done", "summary": "ok"}'
+
+            with mock.patch.object(fa, "FirefoxBiDi", return_value=FakeBrowser()), mock.patch.object(
+                fa, "render_video", fake_render
+            ), mock.patch.object(fa.asyncio, "sleep", new=mock.AsyncMock()):
+                result = await fa.run_task(
+                    "https://example.com", "do it", profile=profile, complete=complete, record=out
+                )
+
+            self.assertEqual(result["video"], str(out))
+            self.assertEqual(len(frames_seen), 1)
