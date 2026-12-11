@@ -1,0 +1,196 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import firefox_agent as fa
+
+
+class ParseActionTest(unittest.TestCase):
+    def test_click_text_from_plain_json(self):
+        action = fa.parse_action('{"action": "click_text", "text": "Buy now"}')
+        self.assertEqual(action, {"action": "click_text", "text": "Buy now"})
+
+    def test_click_text_from_fenced_json(self):
+        raw = '```json\n{"action": "click_text", "text": "Comprar"}\n```'
+        self.assertEqual(fa.parse_action(raw)["text"], "Comprar")
+
+    def test_click_at_coerces_numbers(self):
+        action = fa.parse_action('{"action": "click_at", "x": "12", "y": 34}')
+        self.assertEqual((action["x"], action["y"]), (12, 34))
+
+    def test_click_text_requires_text(self):
+        with self.assertRaises(fa.ActionError):
+            fa.parse_action('{"action": "click_text", "text": "  "}')
+
+    def test_unknown_action_is_rejected(self):
+        with self.assertRaises(fa.ActionError):
+            fa.parse_action('{"action": "evaluate", "code": "1"}')
+
+    def test_non_json_is_rejected(self):
+        with self.assertRaises(fa.ActionError):
+            fa.parse_action("I will click the button")
+
+    def test_navigate_requires_http(self):
+        with self.assertRaises(fa.ActionError):
+            fa.parse_action('{"action": "navigate", "url": "javascript:alert(1)"}')
+
+    def test_stop_reason_is_kept(self):
+        action = fa.parse_action('{"action": "stop", "reason": "needs CVV"}')
+        self.assertEqual(action["reason"], "needs CVV")
+
+
+class ProfileTest(unittest.TestCase):
+    def test_find_default_profile_reads_install_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "profiles.ini").write_text(
+                "[Profile0]\nName=default\nPath=abc.default\nDefault=1\n\n"
+                "[Install4F96]\nDefault=xyz.default-release\nLocked=1\n"
+            )
+            self.assertEqual(fa.find_default_profile(root), root / "xyz.default-release")
+
+    def test_prepare_profile_copies_only_existing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "cookies.sqlite").write_bytes(b"db")
+            (src / "prefs.js").write_text("user_pref('a', 1);")
+            dest = Path(tmp) / "dest"
+            fa.prepare_profile(src, dest)
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["cookies.sqlite", "prefs.js"])
+
+    def test_prepare_profile_rejects_non_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                fa.prepare_profile(Path(tmp), Path(tmp) / "dest")
+
+
+class ExpressionTest(unittest.TestCase):
+    def test_click_text_escapes_quotes(self):
+        expr = fa.click_text_expression('Say "hi"')
+        self.assertIn(json.dumps('say "hi"'), expr)
+        self.assertIn(".click()", expr)
+
+    def test_visible_text_expression_has_limit(self):
+        self.assertIn("slice(0, 123)", fa.visible_text_expression(123))
+
+    def test_build_messages_carries_screenshot(self):
+        messages = fa.build_messages("task", "https://x", 1, "text", "QUJD")
+        content = messages[-1]["content"]
+        self.assertEqual(content[1]["image_url"]["url"], "data:image/png;base64,QUJD")
+        self.assertIn("Task: task", content[0]["text"])
+
+
+class FakeBrowser:
+    def __init__(self):
+        self.clicks = []
+        self.navigated = []
+
+    async def start(self, profile_dir, headless=True):
+        pass
+
+    async def navigate(self, url):
+        self.navigated.append(url)
+
+    async def current_url(self):
+        return self.navigated[-1]
+
+    async def screenshot(self):
+        return "QUJD"
+
+    async def page_text(self):
+        return "fake page"
+
+    async def click_text(self, label):
+        self.clicks.append(label)
+        return "clicked"
+
+    async def click_at(self, x, y):
+        pass
+
+    async def type_text(self, text):
+        pass
+
+    async def press(self, key):
+        pass
+
+    async def close(self):
+        pass
+
+
+class RunTaskTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.profile = root / "profile"
+        self.profile.mkdir()
+        (self.profile / "cookies.sqlite").write_bytes(b"db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_runs_until_done(self):
+        replies = iter(
+            [
+                '{"action": "click_text", "text": "Comprar agora"}',
+                '{"action": "done", "summary": "order 123"}',
+            ]
+        )
+        fake = FakeBrowser()
+
+        async def complete(messages):
+            return next(replies)
+
+        with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(fa.asyncio, "sleep", new=mock.AsyncMock()):
+            result = await fa.run_task(
+                "https://example.com/item",
+                "buy it",
+                profile=self.profile,
+                complete=complete,
+            )
+
+        self.assertEqual(result["status"], "done")
+        self.assertEqual(result["message"], "order 123")
+        self.assertEqual(fake.clicks, ["Comprar agora"])
+        self.assertEqual(fake.navigated, ["https://example.com/item"])
+
+    async def test_stop_halts_before_more_steps(self):
+        fake = FakeBrowser()
+
+        async def complete(messages):
+            return '{"action": "stop", "reason": "price above cap"}'
+
+        with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(fa.asyncio, "sleep", new=mock.AsyncMock()):
+            result = await fa.run_task(
+                "https://example.com/item",
+                "buy it",
+                profile=self.profile,
+                complete=complete,
+            )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertIn("cap", result["message"])
+
+    async def test_max_steps_is_reported(self):
+        fake = FakeBrowser()
+
+        async def complete(messages):
+            return '{"action": "key", "key": "Tab"}'
+
+        with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(fa.asyncio, "sleep", new=mock.AsyncMock()):
+            result = await fa.run_task(
+                "https://example.com/item",
+                "buy it",
+                profile=self.profile,
+                complete=complete,
+                max_steps=3,
+            )
+
+        self.assertEqual(result["status"], "max_steps")
+        self.assertEqual(len(result["steps"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

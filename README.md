@@ -143,7 +143,31 @@ Any model available through OpenRouter, including:
 - Started with remote debugging enabled on port 9222
 - User must be logged into e-commerce sites where purchases will be made
 
+## Firefox Without CDP
+
+`firefox_agent.py` is an alternative runner for people who keep their session in
+Firefox rather than Chrome. It launches a real Firefox with a copy of an existing
+profile, so the site sees the logged account, and drives it through WebDriver BiDi
+(the protocol behind `--remote-debugging-port`). No Playwright and no site selectors:
+the prompt is the only site specific artifact.
+
+```bash
+# Uses the profile Firefox last opened, found in ~/.mozilla/firefox/profiles.ini
+python firefox_agent.py https://example.com/item "Buy one, total under R$32" --headful
+```
+
+Each step sends a screenshot and visible text to the model, which replies with one
+JSON action (`click_text`, `click_at`, `type`, `key`, `navigate`, `done`, `stop`).
+When a site changes its layout, update the prompt text if needed and nothing else.
+A price limit or a payment step that asks for a card stays in the prompt and makes
+the agent stop instead of guessing.
+
+The module is standalone for now. Wire it into the queue by calling
+`firefox_agent.run_task(url, task)` from `perform_order` when you want Firefox tasks,
+and keep `browser-use` for Chrome tasks.
+
 ## How It Works
+
 
 1. **Task Queue**: Purchase requests are queued and processed sequentially
 2. **Browser Connection**: Fresh browser connection created for each task via CDP
