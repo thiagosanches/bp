@@ -1,5 +1,6 @@
 import os
 import asyncio
+import getpass
 import logging
 import uuid
 from pathlib import Path
@@ -182,6 +183,7 @@ async def perform_firefox_order(task_id: str, payload: OrderRequest):
     tasks_status[task_id]["started_at"] = datetime.utcnow().isoformat()
     logger.info(f"[{task_id}] Starting Firefox order: {payload.url}")
 
+    ask_cvv = os.environ.get("FIREFOX_ASK_CVV") == "1"
     record_dir = os.environ.get("FIREFOX_RECORD_DIR")
     record = Path(record_dir) / f"{task_id}.mp4" if record_dir else None
 
@@ -197,6 +199,7 @@ async def perform_firefox_order(task_id: str, payload: OrderRequest):
             model=payload.model,
             headless=os.environ.get("FIREFOX_HEADLESS", "1") != "0",
             record=record,
+            cvv_prompt=(lambda: getpass.getpass("CVV: ")) if ask_cvv else None,
             status_hook=on_step,
         )
     except Exception as exc:

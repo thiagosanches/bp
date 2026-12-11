@@ -20,6 +20,7 @@ import aiohttp
 import asyncio
 import base64
 import configparser
+import getpass
 import json
 import logging
 import os
@@ -73,7 +74,9 @@ Rules:
 - Prefer click_text over click_at; use click_at only for icons or canvas.
 - Never invent a price, size, address, or payment detail. Read them from the page.
 - Respect every limit in the task. If the page shows a higher total, use stop.
-- If the page asks for a card number, CVV, PIX code, password, or 2FA code,
+- If the page asks for the card security code (CVV), click that field and reply
+  {"action": "cvv"}. The operator supplies the value; never echo it in your reply.
+- If the page asks for a card number, PIX code, password or 2FA code,
   use stop and say exactly what the user has to finish manually.
 - Do not repeat an action that already failed; try a different label or route.
 - Use done only after the page confirms the result, for example an order number.
@@ -180,6 +183,8 @@ def parse_action(raw: str) -> dict[str, Any]:
         if not url.startswith(("http://", "https://")):
             raise ActionError("navigate needs an http(s) url")
         return {"action": name, "url": url}
+    if name == "cvv":
+        return {"action": name}
     if name == "done":
         return {"action": name, "summary": str(data.get("summary", "")).strip()}
     if name == "stop":
@@ -454,6 +459,7 @@ async def run_task(
     complete: CompleteFn | None = None,
     keep_profile: bool = False,
     record: Path | None = None,
+    cvv_prompt: Callable[[], str] | None = None,
     status_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run a text task in Firefox and return a small result dict.
@@ -509,6 +515,17 @@ async def run_task(
                 await browser.press(action["key"])
             elif action["action"] == "navigate":
                 await browser.navigate(action["url"])
+            elif action["action"] == "cvv":
+                if cvv_prompt is None:
+                    return finish("stopped", "CVV required but no prompt is configured")
+                try:
+                    secret = cvv_prompt().strip()
+                except (EOFError, OSError) as exc:
+                    return finish("stopped", f"CVV prompt failed: {exc}")
+                if not secret:
+                    return finish("stopped", "CVV prompt returned nothing")
+                await browser.type_text(secret)
+                outcome = "typed"
             elif action["action"] == "done":
                 return finish("done", action.get("summary", ""))
             elif action["action"] == "stop":
@@ -582,6 +599,11 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=40)
     parser.add_argument("--headful", action="store_true", help="show the browser window")
     parser.add_argument("--record", type=Path, help="write an mp4 of the run")
+    parser.add_argument(
+        "--ask-cvv",
+        action="store_true",
+        help="ask for the CVV in the terminal when checkout requires it",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -594,6 +616,7 @@ def main() -> None:
             headless=not args.headful,
             max_steps=args.max_steps,
             record=args.record,
+            cvv_prompt=(lambda: getpass.getpass("CVV: ")) if args.ask_cvv else None,
             status_hook=lambda event: print(json.dumps(event, ensure_ascii=False)),
         )
     )

@@ -37,6 +37,9 @@ class ParseActionTest(unittest.TestCase):
         with self.assertRaises(fa.ActionError):
             fa.parse_action('{"action": "navigate", "url": "javascript:alert(1)"}')
 
+    def test_cvv_action_has_no_value(self):
+        self.assertEqual(fa.parse_action('{"action": "cvv"}'), {"action": "cvv"})
+
     def test_stop_reason_is_kept(self):
         action = fa.parse_action('{"action": "stop", "reason": "needs CVV"}')
         self.assertEqual(action["reason"], "needs CVV")
@@ -88,6 +91,7 @@ class FakeBrowser:
     def __init__(self):
         self.clicks = []
         self.navigated = []
+        self.typed = []
 
     async def start(self, profile_dir, headless=True):
         pass
@@ -112,7 +116,7 @@ class FakeBrowser:
         pass
 
     async def type_text(self, text):
-        pass
+        self.typed.append(text)
 
     async def press(self, key):
         pass
@@ -262,3 +266,53 @@ class RenderVideoTest(unittest.TestCase):
             self.assertIn("boom", str(ctx.exception))
             self.assertFalse(out.exists())
             self.assertFalse((Path(tmp) / "out.part.mp4").exists())
+
+
+class CvvTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.profile = Path(self.tmp.name) / "profile"
+        self.profile.mkdir()
+        (self.profile / "cookies.sqlite").write_bytes(b"db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_cvv_is_typed_but_not_recorded(self):
+        replies = iter(['{"action": "cvv"}', '{"action": "done", "summary": "paid"}'])
+        fake = FakeBrowser()
+
+        async def complete(messages):
+            return next(replies)
+
+        with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(
+            fa.asyncio, "sleep", new=mock.AsyncMock()
+        ):
+            result = await fa.run_task(
+                "https://example.com",
+                "buy",
+                profile=self.profile,
+                complete=complete,
+                cvv_prompt=lambda: "123",
+            )
+
+        self.assertEqual(fake.typed, ["123"])
+        self.assertEqual(result["status"], "done")
+        self.assertNotIn("123", json.dumps(result))
+
+    async def test_cvv_without_prompt_stops(self):
+        fake = FakeBrowser()
+
+        async def complete(messages):
+            return '{"action": "cvv"}'
+
+        with mock.patch.object(fa, "FirefoxBiDi", return_value=fake), mock.patch.object(
+            fa.asyncio, "sleep", new=mock.AsyncMock()
+        ):
+            result = await fa.run_task(
+                "https://example.com", "buy", profile=self.profile, complete=complete
+            )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertIn("no prompt", result["message"])
+        self.assertEqual(fake.typed, [])

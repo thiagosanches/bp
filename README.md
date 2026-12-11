@@ -129,6 +129,7 @@ docker run -d \
 - `LLM_BASE_URL` (optional): LLM API base URL (default: `https://openrouter.ai/api/v1`)
 - `FIREFOX_HEADLESS` (optional): set to `0` to watch Firefox orders in a window
 - `FIREFOX_RECORD_DIR` (optional): directory where each Firefox order saves a `<task_id>.mp4`
+- `FIREFOX_ASK_CVV` (optional): set to `1` to ask for the CVV in the terminal at checkout
 
 ### Supported LLM Models
 
@@ -161,6 +162,11 @@ python firefox_agent.py https://example.com/item 'Buy one, total under R$32' --h
 
 Add `--record run.mp4` to keep a video of the run. One frame is captured before
 and after each action and ffmpeg joins them into an mp4.
+
+Card payments: `--ask-cvv` (or `FIREFOX_ASK_CVV=1` for `/order`) makes the agent
+pause at the security code field and read the value from the terminal with hidden
+input. The value is typed once, never stored, logged or sent to the model. There is
+deliberately no flag or env var that carries the CVV itself.
 
 Each step sends a screenshot and visible text to the model, which replies with one
 JSON action (`click_text`, `click_at`, `type`, `key`, `navigate`, `done`, `stop`).
